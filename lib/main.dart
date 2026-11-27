@@ -21,8 +21,8 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const appVersionName = '2.1.26';
-const appBuildNumber = 2080;
+const appVersionName = '2.1.27';
+const appBuildNumber = 2081;
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -19450,10 +19450,13 @@ class _MultiVinetaScanPageState extends State<MultiVinetaScanPage> {
       }
 
       final currentQuantityText = _quantityController.text.trim();
-      final vinetaCantidad =
+      final baseCantidad =
           (vineta.cantidadPuros != null && vineta.cantidadPuros! > 0)
-              ? vineta.cantidadPuros.toString()
-              : currentQuantityText;
+          ? vineta.cantidadPuros! * cantidadFactorActividad(activity?.nombre)
+          : null;
+      final vinetaCantidad = baseCantidad != null
+          ? baseCantidad.toString()
+          : currentQuantityText;
 
       if (_entries.isEmpty && vinetaCantidad.isNotEmpty) {
         _quantityController.removeListener(_applyGlobalQuantityToEntries);
@@ -21708,6 +21711,23 @@ void _rememberVinetaRegistro({
   );
 }
 
+/// Actividades que procesan el DOBLE de la viñeta: el sellado de bolsas y el
+/// llenado de display trabajan sobre dos tandas de bolsas (288 -> 576,
+/// 250 -> 500). El resto (llenado de bolsas, anillado, rezago...) va igual.
+int cantidadFactorActividad(String? nombre) {
+  final texto = _normalizeForMatch(nombre ?? '');
+
+  if (texto.isEmpty) {
+    return 1;
+  }
+
+  if (texto.contains('sellado de bolsa') || texto.contains('llenado de display')) {
+    return 2;
+  }
+
+  return 1;
+}
+
 class _RememberedVinetaRegistro {
   const _RememberedVinetaRegistro({
     required this.employee,
@@ -21987,6 +22007,7 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
         _employeeCodeController.text = employee.codigo;
         _selectedActivity = _activityForEmployee(employee, _activities);
       });
+      _ajustarCantidadPorActividad();
 
       if (_isLimpiaPurosEmployee(employee)) {
         unawaited(_ensureLimpiezaActivityForEmployee(employee));
@@ -22032,6 +22053,7 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
       _employeeCodeController.text = employee.codigo;
       _selectedActivity = _activityForEmployee(employee, _activities);
     });
+    _ajustarCantidadPorActividad();
 
     if (_isLimpiaPurosEmployee(employee)) {
       unawaited(_ensureLimpiezaActivityForEmployee(employee));
@@ -22115,12 +22137,37 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
     setState(() {
       _selectedActivity = activity;
     });
+    _ajustarCantidadPorActividad(activity);
   }
 
   void _selectSuggestedActivity(ActivityInfo activity) {
     setState(() {
       _selectedActivity = activity;
     });
+    _ajustarCantidadPorActividad(activity);
+  }
+
+  /// Pone la cantidad automatica segun la actividad: sellado de bolsas y
+  /// llenado de display van al doble de la viñeta.
+  void _ajustarCantidadPorActividad([ActivityInfo? activity]) {
+    final seleccionada = activity ?? _selectedActivity;
+
+    if (seleccionada == null) {
+      return;
+    }
+
+    final base = widget.vineta.cantidadPuros ?? 0;
+
+    if (base <= 0) {
+      return;
+    }
+
+    final cantidad = base * cantidadFactorActividad(seleccionada.nombre);
+    final texto = cantidad.toString();
+
+    if (_quantityController.text.trim() != texto) {
+      _quantityController.text = texto;
+    }
   }
 
   void _setTaskMode(bool value) {
@@ -22187,6 +22234,7 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
         _employeeCodeController.text = employee.codigo;
         _selectedActivity = _activityForEmployee(employee, _activities);
       });
+      _ajustarCantidadPorActividad();
 
       if (_isLimpiaPurosEmployee(employee)) {
         unawaited(_ensureLimpiezaActivityForEmployee(employee));
