@@ -21,8 +21,8 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const appVersionName = '2.1.27';
-const appBuildNumber = 2081;
+const appVersionName = '2.1.28';
+const appBuildNumber = 2082;
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -986,6 +986,7 @@ class _EmpaqueAppState extends State<EmpaqueApp> {
   void initState() {
     super.initState();
     _authApi = AuthApi(onUnauthorized: _handleUnauthorized);
+    unawaited(_cargarHistorialActividades());
     _restoreSession();
   }
 
@@ -21692,6 +21693,90 @@ class _MultiVinetaEntryTileState extends State<_MultiVinetaEntryTile> {
 }
 
 _RememberedVinetaRegistro? _rememberedVinetaRegistro;
+final Map<String, _RememberedVinetaRegistro> _rememberedVinetaPorProducto = {};
+
+/// Historial persistente: ultima actividad usada por item + codigo de producto
+/// + cargo del empleado. Se guarda en el dispositivo para que se recuerde
+/// aunque sea otro dia o se cierre la app.
+const historialActividadesKey = 'historial_actividades_v1';
+final Map<String, _HistorialActividad> _historialActividades = {};
+
+class _HistorialActividad {
+  const _HistorialActividad({this.codigo, this.nombre, this.cantidad = 0});
+
+  final String? codigo;
+  final String? nombre;
+  final int cantidad;
+
+  Map<String, dynamic> toJson() => {
+        'codigo': codigo,
+        'nombre': nombre,
+        'cantidad': cantidad,
+      };
+
+  factory _HistorialActividad.fromJson(Map<String, dynamic> json) {
+    return _HistorialActividad(
+      codigo: json['codigo']?.toString(),
+      nombre: json['nombre']?.toString(),
+      cantidad: int.tryParse('${json['cantidad'] ?? 0}') ?? 0,
+    );
+  }
+}
+
+String _claveHistorial(String? item, String? producto, String? cargo) {
+  final itemKey = _normalizeForMatch((item ?? '').trim());
+  final productoKey = _normalizeForMatch((producto ?? '').trim());
+  final cargoKey = _normalizeForMatch((cargo ?? '').trim());
+
+  if (itemKey.isEmpty && productoKey.isEmpty) {
+    return '';
+  }
+
+  return '$itemKey|$productoKey|$cargoKey';
+}
+
+Future<void> _cargarHistorialActividades() async {
+  try {
+    final raw = await secureStorage.read(key: historialActividadesKey);
+
+    if (raw == null || raw.isEmpty) {
+      return;
+    }
+
+    final data = jsonDecode(raw);
+
+    if (data is! Map) {
+      return;
+    }
+
+    _historialActividades.clear();
+
+    data.forEach((key, value) {
+      if (value is Map) {
+        _historialActividades['$key'] = _HistorialActividad.fromJson(
+          Map<String, dynamic>.from(value),
+        );
+      }
+    });
+  } catch (_) {
+    // Si el historial esta dañado se ignora: la app sigue funcionando.
+  }
+}
+
+Future<void> _guardarHistorialActividades() async {
+  try {
+    final data = _historialActividades.map(
+      (key, value) => MapEntry(key, value.toJson()),
+    );
+
+    await secureStorage.write(
+      key: historialActividadesKey,
+      value: jsonEncode(data),
+    );
+  } catch (_) {
+    // Sin historial persistido la app sigue funcionando.
+  }
+}
 
 void _clearRememberedVinetaRegistro() {
   _rememberedVinetaRegistro = null;
@@ -21702,13 +21787,78 @@ void _rememberVinetaRegistro({
   required int cantidadPuros,
   required int? minutosTrabajados,
   required bool taskMode,
+  ActivityInfo? activity,
+  String? producto,
+  String? item,
+  String? cargo,
 }) {
-  _rememberedVinetaRegistro = _RememberedVinetaRegistro(
+  final registro = _RememberedVinetaRegistro(
     employee: employee,
     cantidadPuros: cantidadPuros,
     minutosTrabajados: minutosTrabajados,
     taskMode: taskMode,
+    activity: activity,
+    producto: producto,
+    item: item,
   );
+
+  _rememberedVinetaRegistro = registro;
+
+  final clave = _claveRememberProducto(item, producto);
+
+  if (clave.isNotEmpty) {
+    _rememberedVinetaPorProducto[clave] = registro;
+  }
+
+  final cargoEmpleado = [
+    cargo,
+    employee.cargo,
+    employee.area,
+  ].nonNulls.map((value) => value.trim()).firstWhere(
+        (value) => value.isNotEmpty,
+        orElse: () => '',
+      );
+
+  final claveHistorial = _claveHistorial(item, producto, cargoEmpleado);
+
+  if (claveHistorial.isNotEmpty && activity != null) {
+    _historialActividades[claveHistorial] = _HistorialActividad(
+      codigo: activity.codigoActividad,
+      nombre: activity.nombre,
+      cantidad: cantidadPuros,
+    );
+    unawaited(_guardarHistorialActividades());
+  }
+}
+
+/// Llave del historial: item (SKU de la viñeta) + codigo de producto.
+String _claveRememberProducto(String? item, String? codigoProducto) {
+  final itemKey = _normalizeForMatch((item ?? '').trim());
+  final codigoKey = _normalizeForMatch((codigoProducto ?? '').trim());
+
+  if (itemKey.isEmpty && codigoKey.isEmpty) {
+    return '';
+  }
+
+  return '$itemKey|$codigoKey';
+}
+
+/// Los ultimos datos usados para ese producto (item + codigo).
+_RememberedVinetaRegistro? _rememberedParaProducto({
+  String? producto,
+  String? item,
+}) {
+  final clave = _claveRememberProducto(item, producto);
+
+  if (clave.isNotEmpty) {
+    final porProducto = _rememberedVinetaPorProducto[clave];
+
+    if (porProducto != null) {
+      return porProducto;
+    }
+  }
+
+  return _rememberedVinetaRegistro;
 }
 
 /// Actividades que procesan el DOBLE de la viñeta: el sellado de bolsas y el
@@ -21734,12 +21884,18 @@ class _RememberedVinetaRegistro {
     required this.cantidadPuros,
     required this.minutosTrabajados,
     required this.taskMode,
+    this.activity,
+    this.producto,
+    this.item,
   });
 
   final EmployeeInfo employee;
   final int cantidadPuros;
   final int? minutosTrabajados;
   final bool taskMode;
+  final ActivityInfo? activity;
+  final String? producto;
+  final String? item;
 }
 
 class VinetaDetailPage extends StatefulWidget {
@@ -21774,6 +21930,7 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
   ProductInfo? _product;
   List<ActivityInfo> _activities = const [];
   ActivityInfo? _selectedActivity;
+  ActivityInfo? _activityRecordada;
   EmployeeInfo? _employee;
   DailyWorkSummaryInfo? _dailySummary;
   late VinetaProcessInfo _process;
@@ -21812,7 +21969,11 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
   }
 
   void _applyRememberedRegistro() {
-    final remembered = _rememberedVinetaRegistro;
+    final remembered = _rememberedParaProducto(
+      producto: widget.vineta.codigoProducto,
+      item: widget.vineta.item,
+    );
+    _activityRecordada = remembered?.activity;
 
     if (remembered != null) {
       _taskMode = remembered.taskMode;
@@ -21823,11 +21984,92 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
           : '';
     }
 
-    if (widget.vineta.cantidadPuros != null && widget.vineta.cantidadPuros! > 0) {
-      _quantityController.text = widget.vineta.cantidadPuros!.toString();
+    final base = widget.vineta.cantidadPuros ?? 0;
+
+    if (base > 0) {
+      // La cantidad base de la viñeta, ajustada por la actividad recordada
+      // (sellado/display van al doble).
+      final factor = cantidadFactorActividad(remembered?.activity?.nombre);
+      _quantityController.text = (base * factor).toString();
+    } else if (remembered != null && remembered.cantidadPuros > 0) {
+      _quantityController.text = remembered.cantidadPuros.toString();
     } else {
       _quantityController.clear();
     }
+  }
+
+  /// Actividad para la captura: primero el historial del mismo item + codigo
+  /// de producto con un empleado del mismo cargo (aunque sea de otro dia),
+  /// luego el puesto del empleado y por ultimo la ultima usada.
+  ActivityInfo? _actividadPreferida(EmployeeInfo employee) {
+    final delHistorial = _actividadDeHistorial(employee);
+
+    if (delHistorial != null) {
+      return delHistorial;
+    }
+
+    final porPuesto = _activityForEmployee(employee, _activities);
+
+    if (porPuesto != null) {
+      return porPuesto;
+    }
+
+    final recordada = _activityRecordada;
+
+    if (recordada != null) {
+      for (final activity in _activities) {
+        if (_esMismaActividad(activity, recordada)) {
+          return activity;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  ActivityInfo? _actividadDeHistorial(EmployeeInfo employee) {
+    final cargo = [
+      employee.cargo,
+      employee.area,
+    ].nonNulls.join(' ').trim();
+
+    final historial = _historialActividades[
+        _claveHistorial(widget.vineta.item, widget.vineta.codigoProducto, cargo)];
+
+    if (historial == null) {
+      return null;
+    }
+
+    final codigo = (historial.codigo ?? '').trim();
+    final nombre = _normalizeForMatch(historial.nombre ?? '');
+
+    for (final activity in _activities) {
+      if (codigo.isNotEmpty &&
+          (activity.codigoActividad ?? '').trim() == codigo) {
+        return activity;
+      }
+
+      if (nombre.isNotEmpty &&
+          _normalizeForMatch(activity.nombre ?? '') == nombre) {
+        return activity;
+      }
+    }
+
+    return null;
+  }
+
+  bool _esMismaActividad(ActivityInfo a, ActivityInfo b) {
+    final codigoA = (a.codigoActividad ?? '').trim();
+    final codigoB = (b.codigoActividad ?? '').trim();
+
+    if (codigoA.isNotEmpty && codigoB.isNotEmpty && codigoA == codigoB) {
+      return true;
+    }
+
+    final nombreA = _normalizeForMatch(a.nombre ?? '');
+    final nombreB = _normalizeForMatch(b.nombre ?? '');
+
+    return nombreA.isNotEmpty && nombreA == nombreB;
   }
 
   Future<void> _loadDocumentos() async {
@@ -21887,13 +22129,33 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
       setState(() {
         _product = result.product;
         _activities = result.activities;
-        if (_employee != null && _selectedActivity == null) {
+
+        // Si el producto ya se registro antes, se usa la misma actividad.
+        final recordada = _activityRecordada;
+        ActivityInfo? coincidencia;
+
+        if (recordada != null) {
+          for (final activity in result.activities) {
+            if (_esMismaActividad(activity, recordada)) {
+              coincidencia = activity;
+              break;
+            }
+          }
+        }
+
+        if (coincidencia != null) {
+          _selectedActivity = coincidencia;
+        } else if (_employee != null && _selectedActivity == null) {
           _selectedActivity = _activityForEmployee(
             _employee!,
             result.activities,
           );
         }
       });
+
+      if (_selectedActivity != null) {
+        _ajustarCantidadPorActividad();
+      }
 
       if (_employee != null && _isLimpiaPurosEmployee(_employee!)) {
         unawaited(_ensureLimpiezaActivityForEmployee(_employee!));
@@ -22005,7 +22267,7 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
       setState(() {
         _employee = employee;
         _employeeCodeController.text = employee.codigo;
-        _selectedActivity = _activityForEmployee(employee, _activities);
+        _selectedActivity = _actividadPreferida(employee);
       });
       _ajustarCantidadPorActividad();
 
@@ -22051,7 +22313,7 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
       _employee = employee;
       _employeeError = null;
       _employeeCodeController.text = employee.codigo;
-      _selectedActivity = _activityForEmployee(employee, _activities);
+      _selectedActivity = _actividadPreferida(employee);
     });
     _ajustarCantidadPorActividad();
 
@@ -22232,7 +22494,7 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
       setState(() {
         _employee = employee;
         _employeeCodeController.text = employee.codigo;
-        _selectedActivity = _activityForEmployee(employee, _activities);
+        _selectedActivity = _actividadPreferida(employee);
       });
       _ajustarCantidadPorActividad();
 
@@ -22344,6 +22606,9 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
         cantidadPuros: cantidad,
         minutosTrabajados: minutosTrabajados,
         taskMode: taskMode,
+        activity: activity,
+        producto: widget.vineta.codigoProducto,
+        item: widget.vineta.item,
       );
 
       if (!mounted) return;
