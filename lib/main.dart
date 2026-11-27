@@ -21,8 +21,8 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const appVersionName = '2.1.23';
-const appBuildNumber = 2077;
+const appVersionName = '2.1.24';
+const appBuildNumber = 2078;
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -12318,6 +12318,9 @@ class DailyRecordsProductGroup {
       _dailyRecordsGroupMetaPart('Orden cliente', first.orden),
     ]);
   }
+
+  /// Actividad de la tarjeta (todas las viñetas del grupo son de la misma).
+  String get actividadNombre => (first.actividad.nombre ?? '').trim();
 }
 
 List<DailyRecordsProductGroup> dailyRecordsProductGroups(
@@ -12345,6 +12348,9 @@ String dailyRecordsProductGroupKey(DailyVinetaRegistroInfo record) {
     record.producto.codigoProducto,
     record.ordenDelSistema,
     record.orden,
+    // La actividad va en la llave: "Llenado de Bolsas" y "Llenado de Display"
+    // del mismo producto no deben quedar en la misma tarjeta.
+    record.actividad.codigoActividad ?? record.actividad.nombre,
   ].map(_dailyRecordsGroupPart).join('|');
 }
 
@@ -12479,6 +12485,19 @@ class DailyRecordsProductGroupCard extends StatelessWidget {
                               color: palette.muted,
                               fontSize: 11.5,
                               fontWeight: FontWeight.w700,
+                              height: 1.25,
+                            ),
+                          ),
+                        ],
+                        if (group.actividadNombre.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            group.actividadNombre,
+                            softWrap: true,
+                            style: TextStyle(
+                              color: palette.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
                               height: 1.25,
                             ),
                           ),
