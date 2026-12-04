@@ -21,8 +21,8 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const appVersionName = '2.1.28';
-const appBuildNumber = 2082;
+const appVersionName = '2.1.29';
+const appBuildNumber = 2083;
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -483,6 +483,31 @@ AppPalette appPalette(BuildContext context) {
   return Theme.of(context).brightness == Brightness.dark
       ? AppPalette.dark
       : AppPalette.light;
+}
+
+/// Aviso cuando el registro se guardo en el sistema pero el ERP no lo acepto
+/// (por ejemplo, producto sin linea en la orden). Se muestra un cuadro para
+/// que el operador lo vea y avise a su supervisor.
+Future<void> showErpSinEnviar(
+  BuildContext context, {
+  required String mensaje,
+}) async {
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      icon: const Icon(Icons.error_outline_rounded, color: Color(0xFFDC2626)),
+      title: const Text('Guardado, pero NO se envió al ERP'),
+      content: Text(
+        'El registro quedó en el sistema, pero el ERP no lo aceptó:\n\n$mensaje',
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('Entendido'),
+        ),
+      ],
+    ),
+  );
 }
 
 void showAppMessage(
@@ -14693,6 +14718,7 @@ class _DailyRecordEditSheetState extends State<DailyRecordEditSheet> {
           _saving = false;
           _error = 'Guardado en el sistema. ERP: $erpMensaje';
         });
+        await showErpSinEnviar(context, mensaje: erpMensaje);
         return;
       }
 
@@ -19814,6 +19840,7 @@ class _MultiVinetaScanPageState extends State<MultiVinetaScanPage> {
     var savedCount = 0;
     _MultiVinetaEntry? currentSavingEntry;
     DailyWorkSummaryInfo? latestSummary;
+    final erpAvisos = <String>[];
 
     setState(() {
       _saving = true;
@@ -19850,6 +19877,10 @@ class _MultiVinetaScanPageState extends State<MultiVinetaScanPage> {
 
         savedCount++;
         latestSummary = registro.resumenDiario ?? latestSummary;
+
+        if ((registro.erpMensaje ?? '').trim().isNotEmpty) {
+          erpAvisos.add('${entry.shortLabel}: ${registro.erpMensaje!.trim()}');
+        }
 
         _replaceEntry(
           entry.key,
@@ -19888,6 +19919,10 @@ class _MultiVinetaScanPageState extends State<MultiVinetaScanPage> {
             : 'Registros guardados: $savedCount.',
         isError: false,
       );
+
+      if (erpAvisos.isNotEmpty) {
+        await showErpSinEnviar(context, mensaje: erpAvisos.join('\n\n'));
+      }
     } on ApiException catch (error) {
       if (!mounted) return;
 
@@ -22623,12 +22658,19 @@ class _VinetaDetailPageState extends State<VinetaDetailPage> {
         }
       });
 
-      _showMessage(
-        registro.resumenDiario == null
-            ? 'Registro guardado: ${registro.actividadNombre} - ${registro.empleadoNombre}.'
-            : 'Registro guardado. Día: ${registro.resumenDiario!.totalTexto} de ${registro.resumenDiario!.metaTexto}.',
-        isError: false,
-      );
+      final erpMensaje = registro.erpMensaje;
+
+      if (erpMensaje != null && erpMensaje.trim().isNotEmpty) {
+        // El ERP no acepto el registro (ej. producto sin linea en la orden).
+        await showErpSinEnviar(context, mensaje: erpMensaje.trim());
+      } else {
+        _showMessage(
+          registro.resumenDiario == null
+              ? 'Registro guardado: ${registro.actividadNombre} - ${registro.empleadoNombre}.'
+              : 'Registro guardado. Día: ${registro.resumenDiario!.totalTexto} de ${registro.resumenDiario!.metaTexto}.',
+          isError: false,
+        );
+      }
     } on ApiException catch (error) {
       if (!mounted) return;
 
@@ -26587,6 +26629,7 @@ class VinetaRegistroInfo {
     this.documentoNumero,
     this.sucursal,
     this.erpEnviado,
+    this.erpMensaje,
   });
 
   final int id;
@@ -26603,10 +26646,14 @@ class VinetaRegistroInfo {
   final int? sucursal;
   final bool? erpEnviado;
 
+  /// Motivo por el que el ERP no acepto el registro (si aplica).
+  final String? erpMensaje;
+
   factory VinetaRegistroInfo.fromResponse(Map<String, dynamic> json) {
     final registro = json['registro'];
     final resumen = json['resumen_diario'];
     final process = json['proceso'];
+    final erpResultado = json['erp_resultado'];
     final registroJson = registro is Map<String, dynamic>
         ? registro
         : const <String, dynamic>{};
@@ -26630,6 +26677,9 @@ class VinetaRegistroInfo {
       process: process is Map<String, dynamic>
           ? VinetaProcessInfo.fromJson(process)
           : null,
+      erpMensaje: (erpResultado is Map && erpResultado['success'] != true)
+          ? _nullableString(erpResultado['message'])
+          : null,
     );
   }
 
@@ -26637,6 +26687,7 @@ class VinetaRegistroInfo {
     Map<String, dynamic> json, {
     DailyWorkSummaryInfo? resumenDiario,
     VinetaProcessInfo? process,
+    String? erpMensaje,
   }) {
     final actividad = json['actividad'];
     final empleado = json['empleado'];
@@ -26659,6 +26710,7 @@ class VinetaRegistroInfo {
       documentoNumero: _nullableString(json['documento_numero']),
       sucursal: _nullableInt(json['sucursal']),
       erpEnviado: json['erp_enviado'] == true,
+      erpMensaje: erpMensaje,
     );
   }
 }
